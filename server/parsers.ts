@@ -176,10 +176,11 @@ export function assemble(
   messages: ParsedMessage[],
   ctx: ParseContext,
   unknownProject = "",
+  goal?: Session["goal"],
 ): Session | null {
   if (provider === "codex") messages = messages.map(formatQuestionReply);
   const users = messages.filter((m) => m.role === "user");
-  if (!users.length) return null;
+  if (!users.length && !goal) return null;
   const nativeId = String(
     meta.id || meta.sessionId || path.basename(ctx.filePath),
   );
@@ -192,8 +193,8 @@ export function assemble(
     : unknownProject
       ? `未识别项目 · ${providerNames[provider]} · ${unknownProject.slice(0, 8)}`
       : `未识别项目 · ${providerNames[provider]}`;
-  const firstReply = users[0].questionReplies?.[0];
-  const firstText = (firstReply?.question ?? users[0].content)
+  const firstReply = users[0]?.questionReplies?.[0];
+  const firstText = (firstReply?.question ?? users[0]?.content ?? goal?.objective ?? "")
     .replace(/!\[图片附件\]\(echo-image:[a-f\d]+\)/g, "[图片附件]")
     .replace(/\s+/g, " ").trim();
   return {

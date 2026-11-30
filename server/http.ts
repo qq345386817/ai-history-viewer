@@ -90,6 +90,7 @@ export function createHistoryServer(
                   `${s.projectName}\n${s.projectPath || ""}\n${s.title}`
                     .toLocaleLowerCase()
                     .includes(query) ||
+                  s.goal?.objective.toLocaleLowerCase().includes(query) ||
                   store
                     .get(s.id)
                     ?.messages.some(

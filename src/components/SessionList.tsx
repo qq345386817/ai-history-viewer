@@ -158,7 +158,12 @@ export default function SessionList({
                     <time dateTime={s.updatedAt}>{time(s.updatedAt)}</time>
                   </div>
                   <strong>{s.title}</strong>
-                  <p>{s.preview}</p>
+                  {s.userCount > 0 && <p>{s.preview}</p>}
+                  {s.goal && (
+                    <p className="session-goal-preview" title={s.goal.objective}>
+                      <span>目标</span> {s.goal.objective}
+                    </p>
+                  )}
                   <small>
                     {s.userCount} 条提问{query ? ` · ${s.projectName}` : ""}
                   </small>

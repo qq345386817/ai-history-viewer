@@ -1,11 +1,36 @@
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import type { Config } from "../server/config.js";
 
 export const jsonl = (records: unknown[]) =>
   records.map((record) => JSON.stringify(record)).join("\n") + "\n";
 export const timestamp = "2026-11-04T06:32:00.000Z";
+
+export function createCodexGoalFixture(root: string) {
+  const file = path.join(root, "goals_1.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec(`PRAGMA journal_mode = WAL;
+    CREATE TABLE thread_goals (
+      thread_id TEXT PRIMARY KEY NOT NULL,
+      goal_id TEXT NOT NULL,
+      objective TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    )`);
+  const insert = db.prepare("INSERT INTO thread_goals VALUES (?, ?, ?, ?, ?, ?)");
+  return {
+    file,
+    db,
+    add(threadId: string, objective: string, status = "active", createdAt = timestamp) {
+      const created = Date.parse(createdAt);
+      insert.run(threadId, `goal-${threadId}`, objective, status, created, created);
+    },
+  };
+}
+
 export async function fixtures() {
   const dir = await mkdtemp(path.join(tmpdir(), "echo-history-test-"));
   const config: Config = {

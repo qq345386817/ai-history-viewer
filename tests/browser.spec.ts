@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { fixtures, jsonl } from "./fixtures";
+import { createCodexGoalFixture, fixtures, jsonl } from "./fixtures";
 
 async function openSettings(page: Page) {
   await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -44,6 +44,50 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   child?.kill("SIGTERM");
   if (f) await rm(f.dir, { recursive: true, force: true });
+});
+
+test("Codex goals appear in the list and at their creation point in the searchable timeline", async ({ page }) => {
+  const fixture = createCodexGoalFixture(f.config.roots.codex);
+  const objective = "定位独立目标\n保留目标第二行";
+  const createdAt = "2026-11-04T06:26:00.000Z";
+  fixture.add("atlas-codex", objective, "blocked", createdAt);
+  fixture.db.close();
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto("/");
+    const row = page.locator(".session-row").filter({ hasText: "帮我检查一下登录页面" });
+    await expect(row.locator(".session-goal-preview")).toHaveText("目标 定位独立目标 保留目标第二行");
+    await expect(row.locator(".session-goal-preview")).toHaveAttribute("title", objective);
+
+    await page.getByRole("button", { name: "打开项目导航" }).click();
+    await page.getByRole("textbox", { name: "搜索会话" }).fill("定位独立目标");
+    await expect(page.locator(".session-row")).toHaveCount(1);
+    await page.getByRole("complementary", { name: "项目导航" })
+      .getByRole("button", { name: "关闭项目导航" }).click();
+    await row.click();
+    const goal = page.getByRole("region", { name: "会话目标" });
+    await expect(goal).toBeInViewport();
+    await expect(goal).toContainText("当前状态：受阻");
+    await expect(goal.locator(".goal-status-hint")).toContainText("已停止自动继续");
+    await expect(goal.locator("time")).toHaveAttribute("datetime", createdAt);
+    await expect(goal.locator("time")).toHaveText("2026-11-04 14:26");
+    expect(await goal.locator(".goal-objective").innerText()).toBe(objective);
+    const timeline = page.locator(".messages > [data-message-id], .messages > [data-search-goal]");
+    expect(await timeline.evaluateAll((items) => items.map((item) => item.getAttribute("data-message-id") ?? "goal")))
+      .toEqual(["u0", "u1", "goal", "u2", "u3"]);
+    await expect(goal.locator("mark[data-search-current]")).toHaveText("定位独立目标");
+    await expect(page.getByRole("group", { name: "会话内搜索导航" })).toContainText("1 / 1");
+    await expect(page.locator(".message.assistant")).toHaveCount(0);
+    expect(await page.locator("body").evaluate((el) => el.scrollWidth <= innerWidth)).toBe(true);
+    await page.screenshot({ path: path.join(tmpdir(), "echo-codex-goal-mobile.png") });
+  } finally {
+    await rm(fixture.file, { force: true });
+    await expect.poll(async () => {
+      const response = await fetch("http://127.0.0.1:14317/api/catalog");
+      return (await response.json()).sessions.some((session: { goal?: unknown }) => !!session.goal);
+    }).toBe(false);
+  }
 });
 
 test("Codex question replies render together, remain searchable, and fit mobile dark mode", async ({ page, context }) => {

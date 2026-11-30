@@ -18,6 +18,11 @@ export interface Message {
   questionReplies?: QuestionReply[];
   media?: Record<string, { url: string | null; remote: boolean }>;
 }
+export interface SessionGoal {
+  objective: string;
+  status: string;
+  createdAt: string;
+}
 export interface SessionSummary {
   id: string;
   provider: Provider;
@@ -31,6 +36,7 @@ export interface SessionSummary {
   updatedAt: string;
   userCount: number;
   assistantCount: number;
+  goal?: SessionGoal;
 }
 export interface Session extends SessionSummary {
   filePath: string;

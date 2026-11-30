@@ -1,18 +1,18 @@
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import type { Message } from "../../shared/types";
+import type { Message, SessionGoal } from "../../shared/types";
 
-type Hit = { element: HTMLElement; messageId: string; occurrence: number };
+type Hit = { element: HTMLElement; messageId: string | null; occurrence: number };
 
 function collectHits(container: HTMLElement, messages: Message[], query: string): Hit[] {
   const textById = new Map(messages.map((message) => [message.id, message.content]));
   const hits: Hit[] = [];
-  for (const article of container.querySelectorAll<HTMLElement>("[data-message-id]")) {
-    const messageId = article.dataset.messageId!;
+  for (const article of container.querySelectorAll<HTMLElement>("[data-message-id], [data-search-goal]")) {
+    const messageId = article.dataset.messageId ?? null;
     const marks = article.querySelectorAll<HTMLElement>("mark[data-search-match]");
     marks.forEach((element, occurrence) => hits.push({ element, messageId, occurrence }));
     // A raw Markdown match can exist in syntax that is absent from the rendered text.
-    if (!marks.length && textById.get(messageId)?.toLocaleLowerCase().includes(query)) {
+    if (!marks.length && messageId && textById.get(messageId)?.toLocaleLowerCase().includes(query)) {
       hits.push({ element: article, messageId, occurrence: 0 });
     }
   }
@@ -22,12 +22,14 @@ function collectHits(container: HTMLElement, messages: Message[], query: string)
 export default function ReaderSearch({
   scrollRef,
   messages,
+  goal,
   query,
   scope,
   ready,
 }: {
   scrollRef: RefObject<HTMLDivElement | null>;
   messages: Message[];
+  goal?: SessionGoal;
   query: string;
   scope: string;
   ready: boolean;
@@ -72,7 +74,7 @@ export default function ReaderSearch({
       if (reset && hits.length === 0) container.scrollTo({ top: 0 });
     });
     return () => cancelAnimationFrame(frame);
-  }, [ready, scope, search, messages, scrollRef, selectHit]);
+  }, [ready, scope, search, messages, goal, scrollRef, selectHit]);
 
   function move(direction: number) {
     const current = navigation.current;

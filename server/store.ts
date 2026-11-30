@@ -392,6 +392,8 @@ export class HistoryStore extends EventEmitter {
         // Gemini may retain a legacy JSON beside its migrated JSONL file.
         if (
           !previous ||
+          // A goal-only state entry is a fallback until the CLI has saved a prompt.
+          previous.userCount === 0 ||
           entry.session.updatedAt > previous.updatedAt ||
           (entry.session.updatedAt === previous.updatedAt &&
             file.endsWith(".jsonl"))
@@ -414,13 +416,12 @@ export class HistoryStore extends EventEmitter {
             assistantCount: messages.filter((m) => m.role === "assistant").length });
         }
       }
-      // Keep authoritative names after choosing the freshest message body (DB or JSONL).
+      // Apply Codex metadata after choosing the transcript (DB or JSONL).
       for (const [id, session] of sessions) {
-        const title =
-          session.provider === "codex"
-            ? app.titles.get(session.nativeId)
-            : undefined;
-        if (title) sessions.set(id, { ...session, title });
+        if (session.provider !== "codex") continue;
+        const title = app.titles.get(session.nativeId);
+        const goal = app.goals.get(session.nativeId);
+        if (title || goal) sessions.set(id, { ...session, title: title || session.title, goal });
       }
       this.sessions = sessions;
       const summaries = [...sessions.values()]
@@ -463,7 +464,8 @@ export class HistoryStore extends EventEmitter {
           JSON.stringify(sources) +
           this.appReader.signature() +
           this.antigravityReader.signature() +
-          JSON.stringify([...app.titles]),
+          JSON.stringify([...app.titles]) +
+          JSON.stringify([...app.goals]),
       );
       if (fingerprint !== this.fingerprint || this.catalog.scanning) {
         this.fingerprint = fingerprint;

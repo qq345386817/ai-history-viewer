@@ -6,7 +6,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { useRef } from "react";
-import { providerNames, type Session } from "../../shared/types";
+import { providerNames, type Message, type Session, type SessionGoal } from "../../shared/types";
 import { shortPath, dateTime } from "../format";
 import ReplyToggle from "./ReplyToggle";
 import CopyButton from "./CopyButton";
@@ -14,6 +14,7 @@ import ScrollToBottomButton from "./ScrollToBottomButton";
 import MessageContent from "./MessageContent";
 import QuestionReplies from "./QuestionReplies";
 import ReaderSearch from "./ReaderSearch";
+import GoalCard from "./GoalCard";
 
 export default function Reader({
   session,
@@ -46,6 +47,14 @@ export default function Reader({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchScope = JSON.stringify([selectedId, query, navigationKey, showDetail, includeAssistant]);
+  const messages = session?.messages ?? [];
+  const goal = session?.goal;
+  let timeline: readonly (Message | SessionGoal)[] = messages;
+  if (goal) {
+    const nextMessage = messages.findIndex((message) => message.timestamp > goal.createdAt);
+    const position = nextMessage === -1 ? messages.length : nextMessage;
+    timeline = [...messages.slice(0, position), goal, ...messages.slice(position)];
+  }
   return (
     <main className="reader" aria-label="会话阅读区">
       <div className="reader-topbar">
@@ -112,6 +121,7 @@ export default function Reader({
             <ReaderSearch
               scrollRef={scrollRef}
               messages={session.messages}
+              goal={session.goal}
               query={query}
               scope={searchScope}
               ready={ready}
@@ -124,10 +134,12 @@ export default function Reader({
             aria-label="消息内容"
             aria-live="polite"
           >
-            {session.messages.map((m) => (
+            {timeline.map((m) => "objective" in m ? (
+              <GoalCard key="session-goal" goal={m} query={query} />
+            ) : (
               <article
                 className={`message ${m.role}`}
-                key={m.id}
+                key={`message:${m.id}`}
                 data-message-id={m.id}
               >
                 <div className="avatar" aria-hidden="true">

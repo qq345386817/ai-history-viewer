@@ -10,10 +10,33 @@ import {
   generatedImageMessage,
 } from "./parsers.js";
 import type { StoredMessage as Message, StoredSession as Session } from "./types.js";
+import type { SessionGoal } from "../shared/types.js";
 
 type Row = Record<string, any>;
+type GoalRow = {
+  thread_id: string;
+  objective: string;
+  status: string;
+  created_at_ms: number;
+};
+
+function readGoals(file: string): Map<string, GoalRow> {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare(
+      "SELECT thread_id, objective, status, created_at_ms FROM thread_goals ORDER BY thread_id",
+    ).all() as GoalRow[];
+    return new Map(rows
+      .filter((row) => row.objective.trim() && Number.isFinite(new Date(row.created_at_ms).getTime()))
+      .map((row) => [row.thread_id, row]));
+  } finally {
+    db.close();
+  }
+}
+
 export class CodexAppReader {
   private cache = new Map<string, { stamp: string; session: Session | null }>();
+  private goalRows = new Map<string, GoalRow>();
   constructor(private root: string) {}
   signature(): string {
     return JSON.stringify(
@@ -25,6 +48,7 @@ export class CodexAppReader {
     const overrides = new Map<string, string>();
     const sessions: Session[] = [];
     const titles = new Map<string, string>();
+    const goals = new Map<string, SessionGoal>();
     let errors = 0;
     let global: Row = {};
     try {
@@ -87,14 +111,25 @@ export class CodexAppReader {
     try {
       files = await readdir(this.root);
     } catch {
-      return { paths, overrides, sessions, titles, errors };
+      return { paths, overrides, sessions, titles, goals, errors };
     }
+    // Codex keeps /goal in its own database, independent of the message history.
+    const goalFile = files.filter((f) => /^goals_\d+\.sqlite$/.test(f))
+      .sort((a, b) => Number(b.match(/\d+/)?.[0]) - Number(a.match(/\d+/)?.[0]))[0];
+    try {
+      this.goalRows = goalFile ? readGoals(path.join(this.root, goalFile)) : new Map();
+    } catch {
+      // A transient lock or replacement must not hide existing goal data.
+      errors++;
+    }
+    for (const [id, { objective, status, created_at_ms }] of this.goalRows)
+      goals.set(id, { objective, status, createdAt: new Date(created_at_ms).toISOString() });
     const stateFile = files
       .filter((f) => /^state_\d+\.sqlite$/.test(f))
       .sort(
         (a, b) => Number(b.match(/\d+/)?.[0]) - Number(a.match(/\d+/)?.[0]),
       )[0];
-    if (!stateFile) return { paths, overrides, sessions, titles, errors };
+    if (!stateFile) return { paths, overrides, sessions, titles, goals, errors };
     let db: DatabaseSync | undefined;
     let history: DatabaseSync | undefined;
     try {
@@ -107,7 +142,7 @@ export class CodexAppReader {
         ),
       );
       if (!cols.has("id") || !cols.has("cwd"))
-        return { paths, overrides, sessions, titles, errors: errors + 1 };
+        return { paths, overrides, sessions, titles, goals, errors: errors + 1 };
       const fields = [
         "id",
         "cwd",
@@ -185,19 +220,22 @@ export class CodexAppReader {
           add(projectPath);
           overrides.set(row.id, projectPath);
         }
-        if (!getItems) continue;
+        const goal = goals.get(row.id);
+        if (!getItems && !goal) continue;
         const stamp = JSON.stringify([
           row,
           projectPath,
           projections.get(row.id) || historyStamp,
+          goal,
         ]);
         let cached = this.cache.get(row.id);
         if (cached?.stamp !== stamp) {
-          const fallback = new Date(
-            row.created_at_ms ?? (row.created_at || 0) * 1000,
-          ).toISOString();
+          const createdAt = row.created_at_ms ?? (row.created_at != null
+            ? row.created_at * 1000
+            : this.goalRows.get(row.id)?.created_at_ms ?? 0);
+          const fallback = new Date(createdAt).toISOString();
           const messages: Message[] = [];
-          for (const item of getItems.all(row.id) as Row[]) {
+          for (const item of (getItems?.all(row.id) ?? []) as Row[]) {
             try {
               const data = JSON.parse(item.item_json);
               if (data.type === "imageGeneration") {
@@ -234,7 +272,9 @@ export class CodexAppReader {
               lastUpdated: row.updated_at_ms ?? row.updated_at,
             },
             messages,
-            { filePath: historyFile, mtime: fallback },
+            { filePath: getItems ? historyFile : path.join(this.root, stateFile), mtime: fallback },
+            "",
+            goal,
           );
           cached = { stamp, session };
           this.cache.set(row.id, cached);
@@ -250,6 +290,6 @@ export class CodexAppReader {
       history?.close();
       db?.close();
     }
-    return { paths, overrides, sessions, titles, errors };
+    return { paths, overrides, sessions, titles, goals, errors };
   }
 }

@@ -3,9 +3,65 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile, writeFile, rm, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { fixtures } from "./fixtures.js";
+import { createCodexGoalFixture, fixtures, jsonl, timestamp } from "./fixtures.js";
 import { hash } from "../server/parsers.js";
 import { HistoryStore } from "../server/store.js";
+
+test("Codex goals join CLI history, keep goal-only threads visible, and refresh independently of transcripts", async () => {
+  const f = await fixtures();
+  const goals = createCodexGoalFixture(f.config.roots.codex);
+  const store = new HistoryStore(f.config);
+  try {
+    goals.add("atlas-codex", "核对 CLI 目标的列表显示");
+    goals.add("goal-only", "先设置目标，稍后开始会话", "paused");
+    goals.add("orphan", "关联的会话已移除");
+    const state = new DatabaseSync(path.join(f.config.roots.codex, "state_5.sqlite"));
+    try {
+      state.exec("CREATE TABLE threads(id TEXT, cwd TEXT, created_at_ms INTEGER, updated_at_ms INTEGER)");
+      const now = Date.parse(timestamp);
+      state.prepare("INSERT INTO threads VALUES(?, ?, ?, ?)").run("atlas-codex", "/Projects/atlas-web", now, now);
+      state.prepare("INSERT INTO threads VALUES(?, ?, ?, ?)").run("goal-only", "/Projects/atlas-web", now, now);
+    } finally {
+      state.close();
+    }
+
+    const before = await readFile(goals.file + "-wal");
+    await store.refresh();
+    assert.deepEqual(await readFile(goals.file + "-wal"), before);
+    const codexSessions = () => store.snapshot().sessions.filter((s) => s.provider === "codex");
+    const cli = codexSessions().find((s) => s.nativeId === "atlas-codex")!;
+    const goalOnly = codexSessions().find((s) => s.nativeId === "goal-only")!;
+    assert.equal(codexSessions().length, 2);
+    assert.equal(cli.userCount, 4);
+    assert.deepEqual(cli.goal, { objective: "核对 CLI 目标的列表显示", status: "active", createdAt: timestamp });
+    assert.deepEqual(store.get(cli.id)?.goal, cli.goal);
+    assert.equal(goalOnly.title, "先设置目标，稍后开始会话");
+    assert.equal(goalOnly.userCount, 0);
+    assert.equal(goalOnly.goal?.status, "paused");
+
+    const revision = store.snapshot().revision;
+    goals.db.prepare("UPDATE thread_goals SET objective=?, status=? WHERE thread_id=?")
+      .run("更新后的目标", "complete", "atlas-codex");
+    await store.refresh();
+    assert.ok(store.snapshot().revision > revision);
+    assert.deepEqual(store.get(cli.id)?.goal, { objective: "更新后的目标", status: "complete", createdAt: timestamp });
+
+    await writeFile(path.join(path.dirname(f.codexFile), "rollout-goal-only.jsonl"), jsonl([
+      { type: "session_meta", payload: { id: "goal-only", cwd: "/Projects/atlas-web" } },
+      { type: "event_msg", timestamp, payload: { type: "user_message", message: "目标已开始" } },
+    ]));
+    goals.db.prepare("DELETE FROM thread_goals WHERE thread_id=?").run("atlas-codex");
+    await store.refresh();
+    assert.equal(store.get(cli.id)?.goal, undefined);
+    assert.equal(codexSessions().length, 2);
+    assert.equal(store.get(goalOnly.id)?.messages[0].content, "目标已开始");
+    assert.equal(store.get(goalOnly.id)?.goal?.status, "paused");
+  } finally {
+    goals.db.close();
+    store.stop();
+    await rm(f.dir, { recursive: true, force: true });
+  }
+});
 
 test("App database history, explicit project assignments, JSONL deduplication, Gemini hash resolution and refresh remain read-only", async () => {
   const f = await fixtures();
