@@ -328,7 +328,7 @@ export class HistoryStore extends EventEmitter {
                   ? antigravityConversationId(file.filePath)
                   : "";
               const agSummary = agId
-                ? antigravity.summaries.get(agId)
+                ? antigravity.summaryFor(file.filePath)
                 : undefined;
               const stamp =
                 file.stamp +

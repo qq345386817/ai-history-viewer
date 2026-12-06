@@ -590,19 +590,39 @@ test('Codex display names appear in list/header and refresh after metadata-only 
   } finally { await rm(index, {force:true}); }
 });
 
-test("Antigravity Gemini sessions appear under Gemini and exclude non-Gemini sessions", async ({ page }) => {
+test("Antigravity and Antigravity CLI (agy) Gemini sessions appear under Gemini and exclude non-Gemini sessions", async ({ page }) => {
   const agRoot = path.join(f.config.roots.gemini, "antigravity");
+  const agCliRoot = path.join(f.config.roots.gemini, "antigravity-cli");
   const geminiLogs = path.join(agRoot, "brain", "ag-gemini-e2e", ".system_generated", "logs");
+  const agyLogs = path.join(agCliRoot, "brain", "agy-gemini-e2e", ".system_generated", "logs");
   const claudeLogs = path.join(agRoot, "brain", "ag-claude-e2e", ".system_generated", "logs");
   const annotationsDir = path.join(agRoot, "annotations");
+  const agyAnnotationsDir = path.join(agCliRoot, "annotations");
   await Promise.all([
     mkdir(geminiLogs, { recursive: true }),
+    mkdir(agyLogs, { recursive: true }),
     mkdir(claudeLogs, { recursive: true }),
     mkdir(annotationsDir, { recursive: true }),
+    mkdir(agyAnnotationsDir, { recursive: true }),
   ]);
   await writeFile(
     path.join(annotationsDir, "ag-gemini-e2e.pbtxt"),
     'title:"Antigravity Gemini 验证"',
+  );
+  await writeFile(
+    path.join(agyAnnotationsDir, "agy-gemini-e2e.pbtxt"),
+    'title:"Antigravity CLI agy 验证"',
+  );
+  await writeFile(
+    path.join(agCliRoot, "history.jsonl"),
+    jsonl([
+      {
+        display: "在 agy 终端运行任务",
+        timestamp: 1796482800000,
+        workspace: "/Projects/agy-cli-demo",
+        conversationId: "agy-gemini-e2e",
+      },
+    ]),
   );
   await writeFile(
     path.join(geminiLogs, "transcript_full.jsonl"),
@@ -624,6 +644,28 @@ test("Antigravity Gemini sessions appear under Gemini and exclude non-Gemini ses
         model: "gemini-4-neon-high",
         thinking: "hidden antigravity thinking",
         content: "已完成 Antigravity Gemini 样式检查。",
+      },
+    ]),
+  );
+  await writeFile(
+    path.join(agyLogs, "transcript_full.jsonl"),
+    jsonl([
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: "2026-11-08T02:05:00Z",
+        content: "<USER_REQUEST>\n在 agy 终端运行任务\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-11-08T02:06:00Z",
+        model: "gemini-4-neon-high",
+        content: "agy 终端任务已完成。",
       },
     ]),
   );
@@ -653,9 +695,14 @@ test("Antigravity Gemini sessions appear under Gemini and exclude non-Gemini ses
     await page.goto("/");
     await page.getByLabel("筛选 AI 工具").selectOption("gemini");
     const row = page.locator(".session-row").filter({ hasText: "Antigravity Gemini 验证" });
+    const agyRow = page.locator(".session-row").filter({ hasText: "Antigravity CLI agy 验证" });
     await expect(row).toBeVisible({ timeout: 10000 });
-    await expect(page.locator(".session-row")).toHaveCount(2);
+    await expect(agyRow).toBeVisible({ timeout: 10000 });
+    await expect(page.locator(".session-row")).toHaveCount(3);
     await expect(page.locator(".session-list")).not.toContainText("Antigravity Claude 非 Gemini 会话");
+    await agyRow.click();
+    await expect(page.locator(".reader-header h2")).toHaveText("Antigravity CLI agy 验证");
+    await expect(page.locator(".message.user")).toHaveText(/在 agy 终端运行任务/);
     await row.click();
     await expect(page.locator(".reader-header h2")).toHaveText("Antigravity Gemini 验证");
     await expect(page.locator(".message.user")).toHaveText(/在 Antigravity 里用 Gemini 检查样式/);
@@ -665,7 +712,10 @@ test("Antigravity Gemini sessions appear under Gemini and exclude non-Gemini ses
     await expect(page.locator(".message.assistant")).toContainText("已完成 Antigravity Gemini 样式检查。");
     await expect(page.locator(".messages")).not.toContainText("hidden antigravity thinking");
   } finally {
-    await rm(agRoot, { recursive: true, force: true });
+    await Promise.all([
+      rm(agRoot, { recursive: true, force: true }),
+      rm(agCliRoot, { recursive: true, force: true }),
+    ]);
     await expect.poll(async () => {
       const response = await fetch("http://127.0.0.1:14317/api/catalog");
       return (await response.json()).sessions.length;

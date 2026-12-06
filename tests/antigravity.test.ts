@@ -422,3 +422,229 @@ test("Antigravity falls back to annotations pbtxt and config/projects JSON when 
     await rm(f.dir, { recursive: true, force: true });
   }
 });
+
+test("Antigravity CLI (agy) sessions load under Gemini, keep per-app-dir DB priority, and fall back to history.jsonl", async () => {
+  const f = await fixtures();
+  const appRoot = path.join(f.config.roots.gemini, "antigravity");
+  const cliRoot = path.join(f.config.roots.gemini, "antigravity-cli");
+  const appConvId = "conv-app-fresh";
+  const cliConvId = "conv-agy-main";
+  const cliHistoryOnlyId = "conv-agy-history-only";
+  const cliNonGeminiId = "conv-agy-claude";
+
+  const writeLogs = async (root: string, id: string, records: unknown[]) => {
+    const dir = path.join(root, "brain", id, ".system_generated", "logs");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, "transcript_full.jsonl");
+    await writeFile(file, jsonl(records));
+    return file;
+  };
+
+  await writeLogs(appRoot, appConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-12-05T10:00:00Z",
+      content: "<USER_REQUEST>\nApp 端提问\n</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-05T10:01:00Z",
+      model: "gemini-4-neon-high",
+      content: "App 端回复。",
+    },
+  ]);
+
+  const cliTranscript = await writeLogs(cliRoot, cliConvId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-12-05T14:42:04Z",
+      content: "<USER_REQUEST>\n通过 agy 评估项目 UI 与架构\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-05T14:45:11Z",
+      model: "gemini-4-neon-high",
+      thinking: "hidden agy reasoning",
+      content: "已完成 agy 评估与改造建议。",
+    },
+  ]);
+
+  await writeLogs(cliRoot, cliHistoryOnlyId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-12-05T15:00:00Z",
+      content: "<USER_REQUEST>\n仅通过 history.jsonl 识别目录的 agy 会话\n</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-05T15:01:00Z",
+      model: "gemini-4-neon-high",
+      content: "已收到。",
+    },
+  ]);
+
+  await writeLogs(cliRoot, cliNonGeminiId, [
+    {
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-12-05T15:10:00Z",
+      content: "<USER_REQUEST>\nagy non-Gemini session\n</USER_REQUEST>",
+    },
+    {
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-05T15:11:00Z",
+      model: "claude-sonnet-4-5",
+      content: "Claude reply",
+    },
+  ]);
+
+  await writeFile(
+    path.join(cliRoot, "history.jsonl"),
+    jsonl([
+      {
+        display: "仅通过 history.jsonl 识别目录的 agy 会话",
+        timestamp: 1796482800000,
+        workspace: "/Projects/agy-history-workspace",
+        conversationId: cliHistoryOnlyId,
+      },
+    ]),
+  );
+
+  // Mirror real-world cross-DB replication:
+  // - antigravity/conversation_summaries.db has a fresh app row + an empty-title synced CLI row.
+  // - antigravity-cli/conversation_summaries.db has a fresh titled CLI row + a stale app row.
+  const schema = `
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT "",
+      workspace_uris TEXT NOT NULL DEFAULT "[]",
+      project_id TEXT NOT NULL DEFAULT "",
+      parent_conversation_id TEXT NOT NULL DEFAULT "",
+      nesting_depth INTEGER NOT NULL DEFAULT 0,
+      last_modified_time DATETIME NOT NULL
+    );
+  `;
+  const appDbFile = path.join(appRoot, "conversation_summaries.db");
+  const cliDbFile = path.join(cliRoot, "conversation_summaries.db");
+  const appDb = new DatabaseSync(appDbFile);
+  appDb.exec(schema);
+  const insertApp = appDb.prepare(
+    "INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)",
+  );
+  insertApp.run(
+    appConvId,
+    "App 最新标题",
+    JSON.stringify(["file:///Projects/atlas-web"]),
+    "",
+    "",
+    0,
+    "2026-12-06 00:26:44.000000+00:00",
+  );
+  insertApp.run(
+    cliConvId,
+    "",
+    JSON.stringify(["file:///Projects/CarryOver"]),
+    "default-cli-project",
+    "",
+    0,
+    "2026-12-05 16:05:09.000000+00:00",
+  );
+  appDb.close();
+
+  const cliDb = new DatabaseSync(cliDbFile);
+  cliDb.exec(schema);
+  const insertCli = cliDb.prepare(
+    "INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)",
+  );
+  insertCli.run(
+    cliConvId,
+    "agy CLI 完整标题",
+    JSON.stringify(["file:///Projects/CarryOver"]),
+    "default-cli-project",
+    "",
+    0,
+    "2026-12-05 16:05:09.617000+00:00",
+  );
+  insertCli.run(
+    appConvId,
+    "App 旧同步标题",
+    JSON.stringify(["file:///Projects/atlas-web"]),
+    "",
+    "",
+    0,
+    "2026-11-26 14:59:23.000000+00:00",
+  );
+  cliDb.close();
+
+  const beforeCliDb = await readFile(cliDbFile);
+  const beforeCliTranscript = await readFile(cliTranscript);
+  const store = new HistoryStore(f.config);
+  try {
+    await store.refresh();
+    const catalog = store.snapshot();
+    const geminiSessions = catalog.sessions.filter(
+      (s) => s.provider === "gemini",
+    );
+    // 1 Gemini CLI + 1 Antigravity App + 2 Antigravity CLI (agy) sessions
+    assert.equal(geminiSessions.length, 4);
+    assert.ok(!geminiSessions.some((s) => s.nativeId === cliNonGeminiId));
+
+    const agyMain = geminiSessions.find((s) => s.nativeId === cliConvId)!;
+    assert.equal(agyMain.title, "agy CLI 完整标题");
+    assert.equal(agyMain.projectPath, "/Projects/CarryOver");
+    assert.equal(agyMain.projectName, "CarryOver");
+    assert.equal(agyMain.userCount, 1);
+    assert.equal(agyMain.assistantCount, 1);
+    assert.equal(agyMain.updatedAt, "2026-12-05T16:05:09.617Z");
+
+    const agyMainDetail = store.get(agyMain.id)!;
+    assert.equal(agyMainDetail.messages[0].content, "通过 agy 评估项目 UI 与架构");
+    assert.equal(agyMainDetail.messages[1].content, "已完成 agy 评估与改造建议。");
+
+    // App session kept its own fresh DB title and timestamp, not overwritten by cliDb's stale row
+    const appSession = geminiSessions.find((s) => s.nativeId === appConvId)!;
+    assert.equal(appSession.title, "App 最新标题");
+    assert.equal(appSession.updatedAt, "2026-12-06T00:26:44.000Z");
+
+    // Workspace path fallback from antigravity-cli/history.jsonl
+    const historyOnly = geminiSessions.find(
+      (s) => s.nativeId === cliHistoryOnlyId,
+    )!;
+    assert.equal(historyOnly.projectPath, "/Projects/agy-history-workspace");
+    assert.equal(historyOnly.projectName, "agy-history-workspace");
+
+    // Read-only verification
+    assert.deepEqual(await readFile(cliDbFile), beforeCliDb);
+    assert.deepEqual(await readFile(cliTranscript), beforeCliTranscript);
+    assert.equal(
+      catalog.sources.find((s) => s.provider === "gemini")?.errors,
+      0,
+    );
+  } finally {
+    store.stop();
+    await rm(f.dir, { recursive: true, force: true });
+  }
+});

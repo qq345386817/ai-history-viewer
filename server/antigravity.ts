@@ -13,6 +13,8 @@ import type { StoredMessage as Message, StoredSession as Session } from "./types
 
 type Row = Record<string, any>;
 
+export const ANTIGRAVITY_APP_DIRS = ["antigravity", "antigravity-cli"] as const;
+
 export interface AntigravitySummary {
   conversationId: string;
   title?: string;
@@ -23,6 +25,7 @@ export interface AntigravitySummary {
 
 export interface AntigravityData {
   summaries: Map<string, AntigravitySummary>;
+  summaryFor(filePath: string): AntigravitySummary | undefined;
   paths: Set<string>;
   errors: number;
   signature: string;
@@ -122,10 +125,7 @@ function buildParts(text: string, media: unknown): unknown {
   return parts.length ? parts : text;
 }
 
-export async function discoverAntigravityFiles(
-  geminiRoot: string,
-): Promise<string[]> {
-  const brainDir = path.join(geminiRoot, "antigravity", "brain");
+async function discoverBrainFiles(brainDir: string): Promise<string[]> {
   let entries;
   try {
     entries = await readdir(brainDir, { withFileTypes: true });
@@ -162,6 +162,32 @@ export async function discoverAntigravityFiles(
   return files;
 }
 
+export async function discoverAntigravityFiles(
+  geminiRoot: string,
+): Promise<string[]> {
+  const sets = await Promise.all(
+    ANTIGRAVITY_APP_DIRS.map((appDir) =>
+      discoverBrainFiles(path.join(geminiRoot, appDir, "brain")),
+    ),
+  );
+  return sets.flat();
+}
+
+function mergeSummary(
+  primary: AntigravitySummary | undefined,
+  fallback: AntigravitySummary | undefined,
+): AntigravitySummary | undefined {
+  if (!primary) return fallback;
+  if (!fallback) return primary;
+  return {
+    conversationId: primary.conversationId,
+    title: primary.title || fallback.title,
+    projectPath: primary.projectPath || fallback.projectPath,
+    isSubagent: primary.isSubagent || fallback.isSubagent,
+    lastModifiedTime: primary.lastModifiedTime || fallback.lastModifiedTime,
+  };
+}
+
 export class AntigravityReader {
   private lastSignature = "";
   constructor(private geminiRoot: string) {}
@@ -169,6 +195,7 @@ export class AntigravityReader {
     return this.lastSignature;
   }
   async read(): Promise<AntigravityData> {
+    const byAppDir = new Map<string, Map<string, AntigravitySummary>>();
     const summaries = new Map<string, AntigravitySummary>();
     const paths = new Set<string>();
     const projectFolders = new Map<string, string>();
@@ -215,161 +242,227 @@ export class AntigravityReader {
         errors++;
     }
 
-    const antigravityDir = path.join(this.geminiRoot, "antigravity");
-    const dbFile = path.join(antigravityDir, "conversation_summaries.db");
-    let dbExists = false;
-    try {
-      dbExists = (await stat(dbFile)).isFile();
-    } catch {
-      dbExists = false;
-    }
-
-    if (dbExists) {
-      let db: DatabaseSync | undefined;
+    for (const appDir of ANTIGRAVITY_APP_DIRS) {
+      const dirSummaries = new Map<string, AntigravitySummary>();
+      byAppDir.set(appDir, dirSummaries);
+      const antigravityDir = path.join(this.geminiRoot, appDir);
+      const dbFile = path.join(antigravityDir, "conversation_summaries.db");
+      let dbExists = false;
       try {
-        db = new DatabaseSync(dbFile, { readOnly: true });
-        const hasSummaries = db
-          .prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_summaries'",
+        dbExists = (await stat(dbFile)).isFile();
+      } catch {
+        dbExists = false;
+      }
+
+      if (dbExists) {
+        let db: DatabaseSync | undefined;
+        try {
+          db = new DatabaseSync(dbFile, { readOnly: true });
+          const hasSummaries = db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_summaries'",
+            )
+            .get();
+          const parentIds = new Set<string>();
+          const hasParents = db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_parents'",
+            )
+            .get();
+          if (hasParents) {
+            for (const row of db
+              .prepare("SELECT conversation_id FROM conversation_parents")
+              .all() as Row[]) {
+              if (typeof row.conversation_id === "string")
+                parentIds.add(row.conversation_id);
+            }
+          }
+          if (hasSummaries) {
+            const cols = new Set(
+              (
+                db
+                  .prepare("PRAGMA table_info(conversation_summaries)")
+                  .all() as Row[]
+              ).map((r) => r.name),
+            );
+            if (cols.has("conversation_id")) {
+              const fields = [
+                "conversation_id",
+                "title",
+                "workspace_uris",
+                "project_id",
+                "parent_conversation_id",
+                "nesting_depth",
+                "last_modified_time",
+              ].filter((c) => cols.has(c));
+              const rows = db
+                .prepare(`SELECT ${fields.join(",")} FROM conversation_summaries`)
+                .all() as Row[];
+              for (const row of rows) {
+                if (typeof row.conversation_id !== "string" || !row.conversation_id)
+                  continue;
+                let projectPath: string | null = null;
+                if (typeof row.workspace_uris === "string" && row.workspace_uris) {
+                  try {
+                    const uris = JSON.parse(row.workspace_uris);
+                    if (Array.isArray(uris)) {
+                      for (const uri of uris) {
+                        const p = addPath(uri);
+                        if (p && !projectPath) projectPath = p;
+                      }
+                    }
+                  } catch {
+                    /* Ignore malformed workspace URI lists. */
+                  }
+                }
+                if (!projectPath && typeof row.project_id === "string")
+                  projectPath = projectFolders.get(row.project_id) || null;
+                const isSubagent =
+                  Boolean(
+                    typeof row.parent_conversation_id === "string" &&
+                      row.parent_conversation_id.trim(),
+                  ) ||
+                  Number(row.nesting_depth || 0) > 0 ||
+                  parentIds.has(row.conversation_id);
+                dirSummaries.set(row.conversation_id, {
+                  conversationId: row.conversation_id,
+                  title: sessionTitle(row.title),
+                  projectPath,
+                  isSubagent,
+                  lastModifiedTime: parseAntigravityDate(row.last_modified_time),
+                });
+              }
+            }
+          }
+        } catch {
+          errors++;
+        } finally {
+          db?.close();
+        }
+      }
+
+      const annotationsDir = path.join(antigravityDir, "annotations");
+      try {
+        const entries = await readdir(annotationsDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (
+            entry.isSymbolicLink() ||
+            !entry.isFile() ||
+            !entry.name.endsWith(".pbtxt")
           )
-          .get();
-        const parentIds = new Set<string>();
-        const hasParents = db
-          .prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='conversation_parents'",
-          )
-          .get();
-        if (hasParents) {
-          for (const row of db
-            .prepare("SELECT conversation_id FROM conversation_parents")
-            .all() as Row[]) {
-            if (typeof row.conversation_id === "string")
-              parentIds.add(row.conversation_id);
+            continue;
+          const id = entry.name.slice(0, -".pbtxt".length);
+          if (!id) continue;
+          const existing = dirSummaries.get(id);
+          if (existing?.title) continue;
+          try {
+            const title = parseAnnotationTitle(
+              await readFile(path.join(annotationsDir, entry.name), "utf8"),
+            );
+            if (title) {
+              if (existing) existing.title = title;
+              else
+                dirSummaries.set(id, {
+                  conversationId: id,
+                  title,
+                  projectPath: null,
+                  isSubagent: false,
+                });
+            }
+          } catch {
+            errors++;
           }
         }
-        if (hasSummaries) {
-          const cols = new Set(
-            (
-              db
-                .prepare("PRAGMA table_info(conversation_summaries)")
-                .all() as Row[]
-            ).map((r) => r.name),
-          );
-          if (cols.has("conversation_id")) {
-            const fields = [
-              "conversation_id",
-              "title",
-              "workspace_uris",
-              "project_id",
-              "parent_conversation_id",
-              "nesting_depth",
-              "last_modified_time",
-            ].filter((c) => cols.has(c));
-            const rows = db
-              .prepare(`SELECT ${fields.join(",")} FROM conversation_summaries`)
-              .all() as Row[];
-            for (const row of rows) {
-              if (typeof row.conversation_id !== "string" || !row.conversation_id)
-                continue;
-              let projectPath: string | null = null;
-              if (typeof row.workspace_uris === "string" && row.workspace_uris) {
-                try {
-                  const uris = JSON.parse(row.workspace_uris);
-                  if (Array.isArray(uris)) {
-                    for (const uri of uris) {
-                      const p = addPath(uri);
-                      if (p && !projectPath) projectPath = p;
-                    }
-                  }
-                } catch {
-                  /* Ignore malformed workspace URI lists. */
-                }
-              }
-              if (!projectPath && typeof row.project_id === "string")
-                projectPath = projectFolders.get(row.project_id) || null;
-              const isSubagent =
-                Boolean(
-                  typeof row.parent_conversation_id === "string" &&
-                    row.parent_conversation_id.trim(),
-                ) ||
-                Number(row.nesting_depth || 0) > 0 ||
-                parentIds.has(row.conversation_id);
-              summaries.set(row.conversation_id, {
-                conversationId: row.conversation_id,
-                title: sessionTitle(row.title),
-                projectPath,
-                isSubagent,
-                lastModifiedTime: parseAntigravityDate(row.last_modified_time),
+      } catch (error) {
+        if (
+          !["ENOENT", "ENOTDIR"].includes(
+            (error as NodeJS.ErrnoException).code || "",
+          )
+        )
+          errors++;
+      }
+
+      // Antigravity CLI (agy) also logs conversationId -> workspace in history.jsonl.
+      const historyFile = path.join(antigravityDir, "history.jsonl");
+      try {
+        if ((await stat(historyFile)).isFile()) {
+          for await (const row of jsonLines(historyFile)) {
+            const p = addPath(row.workspace);
+            if (!p || typeof row.conversationId !== "string" || !row.conversationId)
+              continue;
+            const existing = dirSummaries.get(row.conversationId);
+            if (existing) {
+              if (!existing.projectPath) existing.projectPath = p;
+            } else {
+              dirSummaries.set(row.conversationId, {
+                conversationId: row.conversationId,
+                projectPath: p,
+                isSubagent: false,
               });
             }
           }
         }
-      } catch {
-        errors++;
-      } finally {
-        db?.close();
+      } catch (error) {
+        if (
+          !["ENOENT", "ENOTDIR"].includes(
+            (error as NodeJS.ErrnoException).code || "",
+          )
+        )
+          errors++;
+      }
+
+      for (const [id, summary] of dirSummaries) {
+        summaries.set(id, mergeSummary(summaries.get(id), summary)!);
       }
     }
 
-    const annotationsDir = path.join(antigravityDir, "annotations");
-    try {
-      const entries = await readdir(annotationsDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (
-          entry.isSymbolicLink() ||
-          !entry.isFile() ||
-          !entry.name.endsWith(".pbtxt")
-        )
-          continue;
-        const id = entry.name.slice(0, -".pbtxt".length);
-        if (!id) continue;
-        const existing = summaries.get(id);
-        if (existing?.title) continue;
-        try {
-          const title = parseAnnotationTitle(
-            await readFile(path.join(annotationsDir, entry.name), "utf8"),
-          );
-          if (title) {
-            if (existing) existing.title = title;
-            else
-              summaries.set(id, {
-                conversationId: id,
-                title,
-                projectPath: null,
-                isSubagent: false,
-              });
-          }
-        } catch {
-          errors++;
-        }
+    const summaryFor = (filePath: string): AntigravitySummary | undefined => {
+      const id = antigravityConversationId(filePath);
+      const appDir = antigravityAppDir(filePath);
+      let resolved = byAppDir.get(appDir)?.get(id);
+      for (const [dir, map] of byAppDir) {
+        if (dir === appDir) continue;
+        resolved = mergeSummary(resolved, map.get(id));
       }
-    } catch (error) {
-      if (
-        !["ENOENT", "ENOTDIR"].includes(
-          (error as NodeJS.ErrnoException).code || "",
-        )
-      )
-        errors++;
-    }
+      return resolved;
+    };
 
     this.lastSignature = JSON.stringify(
-      [...summaries.values()]
-        .sort((a, b) => a.conversationId.localeCompare(b.conversationId))
-        .map((s) => [
-          s.conversationId,
-          s.title || "",
-          s.projectPath || "",
-          s.isSubagent ? 1 : 0,
-          s.lastModifiedTime || "",
+      [...byAppDir.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([dir, map]) => [
+          dir,
+          [...map.values()]
+            .sort((a, b) => a.conversationId.localeCompare(b.conversationId))
+            .map((s) => [
+              s.conversationId,
+              s.title || "",
+              s.projectPath || "",
+              s.isSubagent ? 1 : 0,
+              s.lastModifiedTime || "",
+            ]),
         ]),
     );
-    return { summaries, paths, errors, signature: this.lastSignature };
+    return {
+      summaries,
+      summaryFor,
+      paths,
+      errors,
+      signature: this.lastSignature,
+    };
   }
 }
 
 export function antigravityConversationId(filePath: string): string {
-  // <geminiRoot>/antigravity/brain/<conversationId>/.system_generated/logs/transcript[_full].jsonl
+  // <geminiRoot>/<appDir>/brain/<conversationId>/.system_generated/logs/transcript[_full].jsonl
   return path.basename(path.dirname(path.dirname(path.dirname(filePath))));
+}
+
+export function antigravityAppDir(filePath: string): string {
+  // <geminiRoot>/<appDir>/brain/<conversationId>/.system_generated/logs/transcript[_full].jsonl
+  return path.basename(
+    path.dirname(path.dirname(path.dirname(path.dirname(path.dirname(filePath))))),
+  );
 }
 
 export async function parseAntigravity(
