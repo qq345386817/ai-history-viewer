@@ -257,6 +257,20 @@ pre,
   white-space: nowrap;
   color: var(--muted);
 }
+.search-clear {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: -4px;
+  border-radius: 4px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.search-clear:hover {
+  color: var(--text);
+  background: var(--hover);
+}
 .search-suggestions {
   position: absolute;
   top: calc(100% + 4px);
@@ -1888,6 +1902,11 @@ pre,
   border-radius: 4px;
 }
 @media (max-width: 700px) {
+  .search-clear {
+    width: 30px;
+    height: 30px;
+    margin-right: -6px;
+  }
   .search-suggestion-item {
     min-height: 40px;
   }

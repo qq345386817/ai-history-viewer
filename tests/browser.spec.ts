@@ -993,16 +993,31 @@ test("search history persists recent terms, shows suggestions below input on foc
 
   await page.goto("/");
   const search = page.getByRole("textbox", { name: "搜索会话" });
+  const clearInputButton = page.getByRole("button", { name: "清空输入", exact: true });
   const list = page.getByRole("listbox", { name: "搜索历史" });
 
-  // No dropdown when history is empty.
+  // No dropdown and no clear button when input/history are empty.
+  await expect(clearInputButton).toHaveCount(0);
+  await expect(page.locator(".search kbd")).toBeVisible();
   await search.click();
   await expect(list).toHaveCount(0);
 
   // Record via Enter and via clicking a matching session row.
   await search.fill("键盘操作");
+  await expect(clearInputButton).toBeVisible();
+  await expect(page.locator(".search kbd")).toHaveCount(0);
   await search.press("Enter");
   await expect(list).toHaveCount(0);
+
+  // Clicking the in-input "X" button clears the input, focuses it, restores kbd, and shows history suggestions.
+  await clearInputButton.click();
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await expect(clearInputButton).toHaveCount(0);
+  await expect(page.locator(".search kbd")).toBeVisible();
+  await expect(list).toBeVisible();
+  await expect(list.getByRole("option")).toHaveCount(1);
+  await expect(list.getByRole("option").first()).toContainText("键盘操作");
 
   await search.fill("登录页面");
   await expect(page.locator(".session-row")).toHaveCount(1);

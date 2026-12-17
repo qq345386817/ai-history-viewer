@@ -135,14 +135,25 @@ export default function SearchBox({
       ? `${listId}-option-${activeIndex}`
       : undefined;
 
+  function clearInput() {
+    onQuery("");
+    setActiveIndex(-1);
+    setOpen(true);
+    searchRef.current?.focus();
+  }
+
   return (
     <div
       ref={boxRef}
       className={`search-box ${showDropdown ? "is-open" : ""}`}
       onBlur={handleBlur}
     >
-      <label className="search">
-        <Search size={17} />
+      <div className="search">
+        <Search
+          size={17}
+          aria-hidden="true"
+          onClick={() => searchRef.current?.focus()}
+        />
         <input
           ref={searchRef}
           value={query}
@@ -162,8 +173,21 @@ export default function SearchBox({
           aria-activedescendant={activeDescendant}
           autoComplete="off"
         />
-        <kbd>⌘ K</kbd>
-      </label>
+        {query ? (
+          <button
+            type="button"
+            className="search-clear"
+            aria-label="清空输入"
+            title="清空输入"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={clearInput}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        ) : (
+          <kbd>⌘ K</kbd>
+        )}
+      </div>
       {showDropdown ? (
         <div className="search-suggestions">
           <div className="search-suggestions-header">
